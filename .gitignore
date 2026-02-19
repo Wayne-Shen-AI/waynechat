@@ -70,3 +70,4 @@ htmlcov/
 *.tmp
 *.bak
 *.cache
+.claude/
