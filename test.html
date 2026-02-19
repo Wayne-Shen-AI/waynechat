@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WeChat Bridge Web - 测试页面</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: #f5f5f5;
+        }
+        .container {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+        .header {
+            background: white;
+            padding: 16px 24px;
+            border-bottom: 1px solid #e5e5e5;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .header h1 { font-size: 20px; color: #333; }
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 14px;
+            color: #666;
+        }
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #ccc;
+        }
+        .status-dot.connected { background: #52c41a; }
+        .main {
+            display: flex;
+            flex: 1;
+            overflow: hidden;
+        }
+        .chat-list {
+            width: 300px;
+            background: white;
+            border-right: 1px solid #e5e5e5;
+            overflow-y: auto;
+        }
+        .chat-list-header {
+            padding: 16px;
+            border-bottom: 1px solid #e5e5e5;
+            font-weight: 600;
+        }
+        .chat-item {
+            padding: 16px;
+            border-bottom: 1px solid #f0f0f0;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .chat-item:hover { background: #fafafa; }
+        .chat-item.active { background: #e6f7ff; }
+        .chat-item-info {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .avatar {
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            object-fit: cover;
+        }
+        .chat-name { font-weight: 500; color: #333; }
+        .chat-preview { font-size: 12px; color: #999; margin-top: 4px; }
+        .message-panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            background: #f9f9f9;
+        }
+        .messages {
+            flex: 1;
+            padding: 20px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .message {
+            display: flex;
+            width: 100%;
+        }
+        .message.self {
+            justify-content: flex-end;
+        }
+        .message.other {
+            justify-content: flex-start;
+        }
+        .message-bubble {
+            padding: 12px 16px;
+            border-radius: 12px;
+            word-wrap: break-word;
+            max-width: 60%;
+        }
+        .message.self .message-bubble {
+            background: #1890ff;
+            color: white;
+        }
+        .message.other .message-bubble {
+            background: white;
+            color: #333;
+        }
+        .input-area {
+            background: white;
+            border-top: 1px solid #e5e5e5;
+            padding: 16px;
+            display: flex;
+            gap: 12px;
+        }
+        .input-area input {
+            flex: 1;
+            padding: 10px 16px;
+            border: 1px solid #d9d9d9;
+            border-radius: 8px;
+            outline: none;
+            font-size: 14px;
+        }
+        .input-area input:focus {
+            border-color: #1890ff;
+        }
+        .input-area button {
+            padding: 10px 24px;
+            background: #1890ff;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+        }
+        .input-area button:hover {
+            background: #40a9ff;
+        }
+        .empty-state {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100%;
+            color: #999;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>WeChat Bridge Web</h1>
+            <div class="status">
+                <div class="status-dot" id="statusDot"></div>
+                <span id="statusText">未连接</span>
+            </div>
+        </div>
+        <div class="main">
+            <div class="chat-list">
+                <div class="chat-list-header">聊天列表</div>
+                <div id="chatListContainer"></div>
+            </div>
+            <div class="message-panel">
+                <div class="messages" id="messagesContainer">
+                    <div class="empty-state">选择一个聊天开始对话</div>
+                </div>
+                <div class="input-area">
+                    <input type="text" id="messageInput" placeholder="输入消息..." disabled>
+                    <button id="sendButton" disabled>发送</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const WS_URL = 'ws://localhost:8000/ws';
+        const API_BASE = 'http://localhost:8000';
+
+        let ws = null;
+        let messages = [];
+        let chats = new Map();
+        let currentChatId = null;
+
+        // DOM 元素
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+        const chatListContainer = document.getElementById('chatListContainer');
+        const messagesContainer = document.getElementById('messagesContainer');
+        const messageInput = document.getElementById('messageInput');
+        const sendButton = document.getElementById('sendButton');
+
+        // HTML 转义函数
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // WebSocket 连接
+        function connect() {
+            ws = new WebSocket(WS_URL);
+
+            ws.onopen = () => {
+                console.log('WebSocket 连接已建立');
+                statusDot.classList.add('connected');
+                statusText.textContent = '已连接';
+            };
+
+            ws.onmessage = (event) => {
+                const message = JSON.parse(event.data);
+                console.log('收到消息:', message);
+                console.log('当前消息总数:', messages.length + 1);
+                messages.push(message);
+                updateChats();
+                if (currentChatId === message.chat_id) {
+                    console.log('更新当前聊天消息');
+                    renderMessages();
+                }
+            };
+
+            ws.onclose = () => {
+                console.log('WebSocket 连接已断开，3秒后重连...');
+                statusDot.classList.remove('connected');
+                statusText.textContent = '未连接';
+                setTimeout(connect, 3000);
+            };
+
+            ws.onerror = (error) => {
+                console.error('WebSocket 错误:', error);
+            };
+        }
+
+        // 更新聊天列表
+        function updateChats() {
+            chats.clear();
+            messages.forEach(msg => {
+                if (!chats.has(msg.chat_id)) {
+                    chats.set(msg.chat_id, {
+                        id: msg.chat_id,
+                        name: msg.chat_name,
+                        avatar: msg.avatar,
+                        lastMessage: msg.content,
+                        timestamp: msg.timestamp
+                    });
+                } else {
+                    const chat = chats.get(msg.chat_id);
+                    chat.lastMessage = msg.content;
+                    chat.timestamp = msg.timestamp;
+                }
+            });
+
+            renderChatList();
+        }
+
+        // 渲染聊天列表
+        function renderChatList() {
+            const sortedChats = Array.from(chats.values()).sort((a, b) =>
+                new Date(b.timestamp) - new Date(a.timestamp)
+            );
+
+            chatListContainer.innerHTML = sortedChats.map(chat => `
+                <div class="chat-item ${currentChatId === chat.id ? 'active' : ''}"
+                     onclick="selectChat('${escapeHtml(chat.id)}')">
+                    <div class="chat-item-info">
+                        <img src="${escapeHtml(chat.avatar)}" alt="${escapeHtml(chat.name)}" class="avatar">
+                        <div>
+                            <div class="chat-name">${escapeHtml(chat.name)}</div>
+                            <div class="chat-preview">${escapeHtml(chat.lastMessage)}</div>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        // 选择聊天
+        function selectChat(chatId) {
+            currentChatId = chatId;
+            messageInput.disabled = false;
+            sendButton.disabled = false;
+            renderChatList();
+            renderMessages();
+        }
+
+        // 渲染消息
+        function renderMessages() {
+            const currentMessages = messages.filter(msg => msg.chat_id === currentChatId);
+            console.log('渲染消息，当前聊天:', currentChatId, '消息数:', currentMessages.length);
+
+            if (currentMessages.length === 0) {
+                messagesContainer.innerHTML = '<div class="empty-state">暂无消息</div>';
+                return;
+            }
+
+            const html = currentMessages.map(msg => `
+                <div class="message ${msg.is_self ? 'self' : 'other'}">
+                    <div class="message-bubble">${escapeHtml(msg.content)}</div>
+                </div>
+            `).join('');
+
+            console.log('生成的 HTML 长度:', html.length);
+            messagesContainer.innerHTML = html;
+
+            // 滚动到底部
+            setTimeout(() => {
+                messagesContainer.scrollTop = messagesContainer.scrollHeight;
+            }, 100);
+        }
+
+        // 发送消息
+        async function sendMessage() {
+            const content = messageInput.value.trim();
+            if (!content || !currentChatId) return;
+
+            try {
+                const response = await fetch(`${API_BASE}/api/send`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ chat_id: currentChatId, content })
+                });
+
+                if (response.ok) {
+                    messageInput.value = '';
+                    console.log('消息发送成功');
+                }
+            } catch (error) {
+                console.error('发送消息失败:', error);
+            }
+        }
+
+        // 事件监听
+        sendButton.addEventListener('click', sendMessage);
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendMessage();
+        });
+
+        // 启动连接
+        connect();
+    </script>
+</body>
+</html>
